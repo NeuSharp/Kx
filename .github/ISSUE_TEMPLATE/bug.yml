@@ -1,0 +1,24 @@
+name: Bug report
+description: Report a reproducible problem in a Kx package or its tooling.
+body:
+  - type: markdown
+    attributes:
+      value: Please [report security issues privately](https://github.com/NeuSharp/Kx/security/advisories/new).
+  - type: input
+    id: package
+    attributes:
+      label: Package and version or Git commit
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Include a small example, expected behavior and actual result.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the operating system and relevant dotnet --info output. Remove private paths and credentials.

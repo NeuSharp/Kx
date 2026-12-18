@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Exercise both release entry points using an isolated local origin.
+set -euo pipefail
+script="$(cd "$(dirname "$0")" && pwd)/tag.sh"
+temp=$(mktemp -d)
+trap 'find "$temp" -depth -delete' EXIT
+export GIT_ALLOW_PROTOCOL=file GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+git init -q --bare -b main "$temp/origin.git"
+git init -q -b main "$temp/work"
+cd "$temp/work"
+git config user.name Tester
+git config user.email test@example.com
+git config advice.nestedTag false
+git remote add origin "$temp/origin.git"
+mkdir -p .github/ci src/Kx.Hello src/Kx.Other
+echo '{"hello":"Kx.Hello","other":"Kx.Other","missing":"Kx.Missing"}' > .github/ci/products.json
+touch src/Kx.Hello/Kx.Hello.csproj src/Kx.Other/Kx.Other.csproj
+git add .
+git commit -qm "Add product"
+git push -q origin main
+source_sha=$(git rev-parse HEAD)
+export GITHUB_REF=refs/heads/main GITHUB_SHA="$source_sha"
+export GITHUB_EVENT_PATH="$temp/event.json" GITHUB_OUTPUT="$temp/output"
+unset RELEASE_TAG_OID RELEASE_SOURCE_SHA
+
+manual() {
+    export GITHUB_EVENT_NAME=workflow_dispatch
+    jq -n --arg product "$1" --arg version "$2" \
+        '{ref:"main", inputs:{$product, $version}}' > "$GITHUB_EVENT_PATH"
+}
+forward() {
+    export GITHUB_EVENT_NAME=repository_dispatch
+    jq -n --arg tag "$1" --arg oid "$(git rev-parse "$1")" --arg sha "$(git rev-parse "$1^{}")" '
+        {action:"product-tag-pushed", client_payload:{push:{
+            ref:("refs/tags/" + $tag), before:("0" * 40), after:$oid, tag_oid:$oid,
+            created:true, deleted:false, forced:false, sha:$sha
+        }}}' > "$GITHUB_EVENT_PATH"
+}
+reject() {
+    if bash "$script" "$1" > "$temp/log" 2>&1; then
+        echo "Unexpectedly accepted $2" >&2
+        exit 1
+    fi
+}
+
+for invalid in '01.2.3' '1.2' '1.2.3-rc.1' '1.2.3+build' $'1.2.3\n'; do
+    manual hello "$invalid"
+    reject prepare "version $invalid"
+done
+manual unknown 1.2.3
+reject prepare "unregistered product"
+manual missing 1.2.3
+reject prepare "missing project"
+[[ -z $(git ls-remote --tags origin) ]]
+
+manual hello 0.1.0
+tag=hello/v0.1.0
+reject verify "absent tag"
+GITHUB_REF=refs/heads/other reject prepare "wrong branch"
+bash "$script" prepare
+oid=$(git rev-parse "$tag")
+diff -u - "$GITHUB_OUTPUT" <<EOF
+product=hello
+package=Kx.Hello
+version=0.1.0
+tag=$tag
+tag_oid=$oid
+commit=$source_sha
+EOF
+bash "$script" prepare
+RELEASE_TAG_OID=$oid bash "$script" verify
+RELEASE_TAG_OID=$source_sha reject verify "different annotation"
+manual other 0.1.0
+bash "$script" prepare
+[[ $(git rev-parse other/v0.1.0) != "$oid" ]]
+manual hello 0.1.0
+git commit --allow-empty -qm "Advance main"
+git push -q origin main
+GITHUB_SHA=$(git rev-parse HEAD)
+reject prepare "tag at a previous commit"
+
+forward "$tag"
+reject prepare "tag creation from a forwarded push"
+RELEASE_TAG_OID=$oid RELEASE_SOURCE_SHA=$source_sha bash "$script" verify
+RELEASE_SOURCE_SHA=$GITHUB_SHA reject verify "different pinned source"
+for change in 'forced = true' 'deleted = true' 'created = false' 'before = "changed"' 'after = "changed"'; do
+    jq ".client_payload.push.$change" "$GITHUB_EVENT_PATH" > "$temp/modified.json"
+    GITHUB_EVENT_PATH="$temp/modified.json" reject verify "push with $change"
+done
+git tag -fa "$tag" -m "Replaced annotation" "$source_sha"
+git push -q origin "+refs/tags/$tag"
+reject verify "moved annotation at the same commit"
+
+git tag hello/v1.0.0
+git tag -a hello/v1.1.0 -m "Nested" "$tag"
+git tag -a hello/v1.2.0 -m "On main"
+git tag hello/v1.3.0 hello/v1.2.0
+git switch -qc side
+git commit --allow-empty -qm "Outside main"
+git tag -a hello/v1.4.0 -m "On side branch"
+git switch -q main
+git push -q origin --tags
+for invalid in hello/v1.0.0 hello/v1.1.0 hello/v1.3.0 hello/v1.4.0; do
+    forward "$invalid"
+    reject verify "lightweight, nested, renamed or off-main tag $invalid"
+done
+echo "Release tag checks passed."

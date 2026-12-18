@@ -1,0 +1,41 @@
+# .NET build, packaging and test output
+[Bb]in/
+[Oo]bj/
+[Aa]rtifacts/
+[Tt]est[Rr]esults/
+[Bb]enchmarkDotNet.Artifacts/
+coverage/
+*.nupkg
+*.snupkg
+*.binlog
+*.trx
+*.coverage
+*.coveragexml
+*.log
+
+# Local SDKs, IDE state and user preferences
+.dotnet/
+.vs/
+.idea/
+.vscode/
+_ReSharper*/
+*.DotSettings.user
+*.user
+*.suo
+*.rsuser
+*.userosscache
+*.sln.docstates
+*.swp
+
+# Operating system files and private material
+.DS_Store
+Thumbs.db
+Desktop.ini
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.snk
+*.usersecrets
+*.pubxml

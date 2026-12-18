@@ -1,0 +1,184 @@
+name: Release Product
+
+on:
+  workflow_dispatch:
+    inputs:
+      product:
+        description: Product to publish
+        required: true
+        type: choice
+        options: [hello]
+      version:
+        description: Stable version (MAJOR.MINOR.PATCH)
+        required: true
+        type: string
+  repository_dispatch:
+    types: [product-tag-pushed]
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Create or verify an annotated tag
+    if: >-
+      github.repository == 'NeuSharp/Kx' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      tag_oid: ${{ steps.create.outputs.tag_oid }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - id: create
+        run: bash .github/ci/tag.sh prepare
+
+  tag:
+    name: Resolve the live tag on main
+    needs: prepare
+    if: >-
+      !cancelled() && github.repository == 'NeuSharp/Kx' && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && needs.prepare.result == 'success') ||
+       (github.event_name == 'repository_dispatch' && needs.prepare.result == 'skipped'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      product: ${{ steps.resolve.outputs.product }}
+      package: ${{ steps.resolve.outputs.package }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      tag_oid: ${{ steps.resolve.outputs.tag_oid }}
+      version: ${{ steps.resolve.outputs.version }}
+      commit: ${{ steps.resolve.outputs.commit }}
+    steps:
+      - &main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: resolve
+        env:
+          RELEASE_TAG_OID: ${{ needs.prepare.outputs.tag_oid }}
+        run: bash .github/ci/tag.sh verify
+
+  build:
+    needs: tag
+    uses: ./.github/workflows/build.yml
+    with:
+      package: ${{ needs.tag.outputs.package }}
+      version: ${{ needs.tag.outputs.version }}
+      commit: ${{ needs.tag.outputs.commit }}
+
+  security:
+    needs: tag
+    uses: ./.github/workflows/security.yml
+    with:
+      commit: ${{ needs.tag.outputs.commit }}
+      ref: refs/tags/${{ needs.tag.outputs.tag }}
+    permissions:
+      contents: read
+      security-events: write
+
+  publish:
+    name: Publish ${{ needs.tag.outputs.tag }} to NuGet.org
+    needs: [tag, build, security]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: nuget
+    concurrency:
+      group: nuget-${{ needs.tag.outputs.tag }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env: &release
+      RELEASE_TAG_OID: ${{ needs.tag.outputs.tag_oid }}
+      RELEASE_SOURCE_SHA: ${{ needs.tag.outputs.commit }}
+      PACKAGE: ${{ needs.tag.outputs.package }}
+      VERSION: ${{ needs.tag.outputs.version }}
+      TAG: ${{ needs.tag.outputs.tag }}
+    steps:
+      - *main
+      - &setup
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+          skip-lts-prepass: true
+      - &require-artifact
+        name: Require a single verified artifact ID
+        env:
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact }}
+        run: '[[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]'
+      - &download
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          path: artifacts/packages
+          merge-multiple: true
+      - name: Recheck the exact files and live tag before login
+        run: |
+          dotnet run --file .github/ci/verify-package.cs -- artifacts/packages "$PACKAGE" "$VERSION" "$RELEASE_SOURCE_SHA"
+          bash .github/ci/tag.sh verify
+      - name: Exchange GitHub OIDC for a short-lived NuGet key
+        id: login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: ${{ vars.NUGET_USER }}
+      - name: Push the package and its matching symbols
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+          NUGET_SYMBOL_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          dotnet nuget push "artifacts/packages/$PACKAGE.$VERSION.nupkg" \
+            --source https://api.nuget.org/v3/index.json --skip-duplicate
+
+  readback:
+    name: Verify the public NuGet package
+    needs: [tag, build, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env: *release
+    steps:
+      - *main
+      - *setup
+      - *require-artifact
+      - *download
+      - name: Wait for indexing and compare the signed package with the tested files
+        run: |
+          id=${PACKAGE,,}
+          mkdir -p artifacts/public
+          file="artifacts/public/$PACKAGE.$VERSION.nupkg"
+          curl -fsSL --retry-all-errors --retry 60 --retry-delay 15 --retry-max-time 1200 --max-time 45 \
+            "https://api.nuget.org/v3-flatcontainer/$id/$VERSION/$id.$VERSION.nupkg" -o "$file"
+          dotnet nuget verify --all "$file"
+          dotnet run --file .github/ci/verify-package.cs -- artifacts/packages "$PACKAGE" "$VERSION" "$RELEASE_SOURCE_SHA" "$file"
+      - name: Run the tagged consumer on the downloaded package
+        run: |
+          git restore --source="$RELEASE_SOURCE_SHA" -- "tests/consumers/$PACKAGE.cs"
+          bash .github/ci/consume.sh "$PACKAGE" "$VERSION" artifacts/public
+
+  github-release:
+    name: Create GitHub Release
+    needs: [tag, readback]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env: *release
+    concurrency:
+      group: github-release-${{ needs.tag.outputs.tag }}
+      cancel-in-progress: false
+    steps:
+      - *main
+      - run: bash .github/ci/tag.sh verify
+      - name: Write package-specific release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRODUCT: ${{ needs.tag.outputs.product }}
+        run: bash .github/ci/release-notes.sh

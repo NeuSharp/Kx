@@ -1,0 +1,21 @@
+* text=auto eol=lf
+
+*.cs text diff=csharp
+*.csproj text
+*.slnx text
+*.props text
+*.targets text
+*.sh text eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+packages.lock.json text linguist-generated=true
+*.dll binary
+*.exe binary
+*.pdb binary
+*.nupkg binary
+*.snupkg binary
+*.zip binary
+*.png binary
+*.jpg binary
+*.ico binary

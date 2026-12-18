@@ -1,0 +1,15 @@
+name: Feature request
+description: Suggest an improvement to a Kx package or the development workflow.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Use case
+      description: Which package or workflow does this affect? What are you trying to do?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Include an example of the desired API or workflow if possible.
