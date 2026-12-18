@@ -37,10 +37,12 @@ dotnet pack "src/$package" -c Release --no-build -o artifacts/packages
 dotnet run --file .github/ci/verify-package.cs -- artifacts/packages "$package" "$version" "$(git rev-parse HEAD)"
 bash .github/ci/consume.sh "$package" "$version" artifacts/packages
 bash .github/ci/tag.test.sh
+node --test .github/ci/*.test.mjs
 ```
 
 The consumer installs the exact package in a temporary directory with its own NuGet cache.
 The tag tests use an isolated local Git repository and require Bash, Git and jq.
+The Node.js tests use simulated runner events and local release fixtures. They make no GitHub writes.
 
 ## Add a library
 

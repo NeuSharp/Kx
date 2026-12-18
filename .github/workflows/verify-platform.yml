@@ -1,0 +1,137 @@
+name: Verify Platform
+
+on:
+  workflow_dispatch:
+    inputs:
+      product:
+        description: Product key (for example, hello)
+        type: string
+        required: true
+      version:
+        description: Published version (MAJOR.MINOR.PATCH)
+        type: string
+        required: true
+      platform:
+        description: Platform to verify
+        type: choice
+        options: [macos, linux, windows]
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    if: github.repository == 'NeuSharp/Kx' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      product: ${{ steps.resolve.outputs.product }}
+      package: ${{ steps.resolve.outputs.package }}
+      version: ${{ steps.resolve.outputs.version }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      tag_oid: ${{ steps.resolve.outputs.tag_oid }}
+      commit: ${{ steps.resolve.outputs.commit }}
+      runner: ${{ steps.resolve.outputs.runner }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - &main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: resolve
+        env:
+          PLATFORM: ${{ inputs.platform }}
+        run: |
+          case "$PLATFORM" in
+            linux) runner=ubuntu-latest ;;
+            macos|windows) runner="$PLATFORM-latest" ;;
+            *) exit 1 ;;
+          esac
+          echo "runner=$runner" >> "$GITHUB_OUTPUT"
+          bash .github/ci/tag.sh recheck
+      - &setup
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+          skip-lts-prepass: true
+      - name: Verify the signed NuGet package against the annotated tag
+        shell: bash
+        env:
+          PACKAGE: ${{ steps.resolve.outputs.package }}
+          VERSION: ${{ steps.resolve.outputs.version }}
+          COMMIT: ${{ steps.resolve.outputs.commit }}
+        run: |
+          id=${PACKAGE,,}
+          mkdir -p artifacts/public
+          file="artifacts/public/$PACKAGE.$VERSION.nupkg"
+          curl -fsSL --retry 3 --max-time 60 \
+            "https://api.nuget.org/v3-flatcontainer/$id/$VERSION/$id.$VERSION.nupkg" -o "$file"
+          dotnet nuget verify --all "$file"
+          unzip -p "$file" "$PACKAGE.nuspec" | yq -p=xml -o=json | jq -e '
+            .package.metadata |
+            .id == env.PACKAGE and .version == env.VERSION and
+            .repository."+@commit" == env.COMMIT and
+            (.repository."+@url" == "https://github.com/NeuSharp/Kx" or
+             .repository."+@url" == "https://github.com/NeuSharp/Kx.git")'
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-package-${{ github.run_attempt }}
+          path: artifacts/public/
+          if-no-files-found: error
+          retention-days: 1
+
+  consume:
+    needs: tag
+    runs-on: ${{ needs.tag.outputs.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.tag.outputs.commit }}
+          persist-credentials: false
+      - *setup
+      - name: Require a single verified artifact ID
+        shell: bash
+        env:
+          ARTIFACT_ID: ${{ needs.tag.outputs.artifact }}
+        run: '[[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.tag.outputs.artifact }}
+          merge-multiple: true
+          path: artifacts/public
+      - name: Run the tagged consumer against the public package
+        shell: bash
+        env:
+          PACKAGE: ${{ needs.tag.outputs.package }}
+          VERSION: ${{ needs.tag.outputs.version }}
+        run: bash .github/ci/consume.sh "$PACKAGE" "$VERSION" artifacts/public
+
+  update:
+    needs: [tag, consume]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency:
+      group: github-release-${{ needs.tag.outputs.tag }}
+      cancel-in-progress: false
+    env:
+      RELEASE_TAG_OID: ${{ needs.tag.outputs.tag_oid }}
+      RELEASE_SOURCE_SHA: ${{ needs.tag.outputs.commit }}
+    steps:
+      - *main
+      - run: bash .github/ci/tag.sh recheck
+      - name: Record successful verification in the existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLATFORM: ${{ inputs.platform }}
+          TAG: ${{ needs.tag.outputs.tag }}
+          PRODUCT: ${{ needs.tag.outputs.product }}
+          PACKAGE: ${{ needs.tag.outputs.package }}
+          VERSION: ${{ needs.tag.outputs.version }}
+        run: bash .github/ci/release-notes.sh update

@@ -38,8 +38,10 @@ jobs:
           diff -u <(jq -r 'keys[]' "$registry") <(yq '.on.workflow_dispatch.inputs.product.options[]' .github/workflows/release.yml | sort)
           diff -u <(jq -r '.[]' "$registry" | sort) <(find src -name '*.csproj' -exec basename {} .csproj \; | sort)
           echo "packages=$(jq -c '[.[]]' "$registry")" >> "$GITHUB_OUTPUT"
-      - name: Test both tag entry points in an isolated repository
-        run: bash .github/ci/tag.test.sh
+      - name: Test release tags, runner timeouts and platform reports
+        run: |
+          bash .github/ci/tag.test.sh
+          node --test .github/ci/*.test.mjs
       - name: Lint workflows
         run: |
           curl -fsSL --retry 3 https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o "$RUNNER_TEMP/actionlint.tar.gz"
@@ -56,6 +58,9 @@ jobs:
 
   rehearsal:
     needs: check
+    permissions:
+      contents: read
+      actions: write
     strategy:
       fail-fast: false
       matrix:

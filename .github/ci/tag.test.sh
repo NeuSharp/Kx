@@ -25,8 +25,8 @@ unset RELEASE_TAG_OID RELEASE_SOURCE_SHA
 
 manual() {
     export GITHUB_EVENT_NAME=workflow_dispatch
-    jq -n --arg product "$1" --arg version "$2" \
-        '{ref:"main", inputs:{$product, $version}}' > "$GITHUB_EVENT_PATH"
+    jq -n --arg product "$1" --arg version "$2" --arg resume "${3:-false}" \
+        '{ref:"main", inputs:{$product, $version, $resume}}' > "$GITHUB_EVENT_PATH"
 }
 forward() {
     export GITHUB_EVENT_NAME=repository_dispatch
@@ -51,6 +51,13 @@ manual unknown 1.2.3
 reject prepare "unregistered product"
 manual missing 1.2.3
 reject prepare "missing project"
+manual hello 1.2.3 true
+reject prepare "creating a tag during recovery"
+reject verify "resuming an absent tag"
+manual hello 1.2.3 invalid
+reject prepare "invalid resume flag"
+manual hello 1.2.3
+reject recheck "rechecking an absent tag"
 [[ -z $(git ls-remote --tags origin) ]]
 
 manual hello 0.1.0
@@ -67,6 +74,7 @@ tag=$tag
 tag_oid=$oid
 commit=$source_sha
 EOF
+cp "$GITHUB_OUTPUT" "$temp/original"
 bash "$script" prepare
 RELEASE_TAG_OID=$oid bash "$script" verify
 RELEASE_TAG_OID=$source_sha reject verify "different annotation"
@@ -78,9 +86,19 @@ git commit --allow-empty -qm "Advance main"
 git push -q origin main
 GITHUB_SHA=$(git rev-parse HEAD)
 reject prepare "tag at a previous commit"
+reject verify "unrequested recovery"
+GITHUB_OUTPUT="$temp/recheck" bash "$script" recheck
+diff -u "$temp/original" "$temp/recheck"
+manual hello 0.1.0 true
+GITHUB_OUTPUT="$temp/resume" bash "$script" prepare
+diff -u "$temp/original" "$temp/resume"
+RELEASE_TAG_OID=$oid RELEASE_SOURCE_SHA=$source_sha bash "$script" verify
+RELEASE_SOURCE_SHA=$GITHUB_SHA reject verify "wrong recovery commit"
+[[ $(git ls-remote --refs origin "refs/tags/$tag" | cut -f1) == "$oid" ]]
 
 forward "$tag"
 reject prepare "tag creation from a forwarded push"
+reject recheck "recheck from a forwarded push"
 RELEASE_TAG_OID=$oid RELEASE_SOURCE_SHA=$source_sha bash "$script" verify
 RELEASE_SOURCE_SHA=$GITHUB_SHA reject verify "different pinned source"
 for change in 'forced = true' 'deleted = true' 'created = false' 'before = "changed"' 'after = "changed"'; do
@@ -90,6 +108,9 @@ done
 git tag -fa "$tag" -m "Replaced annotation" "$source_sha"
 git push -q origin "+refs/tags/$tag"
 reject verify "moved annotation at the same commit"
+manual hello 0.1.0 true
+RELEASE_TAG_OID=$oid reject verify "replaced recovery annotation"
+RELEASE_TAG_OID=$oid reject recheck "replaced recheck annotation"
 
 git tag hello/v1.0.0
 git tag -a hello/v1.1.0 -m "Nested" "$tag"
@@ -103,5 +124,8 @@ git push -q origin --tags
 for invalid in hello/v1.0.0 hello/v1.1.0 hello/v1.3.0 hello/v1.4.0; do
     forward "$invalid"
     reject verify "lightweight, nested, renamed or off-main tag $invalid"
+    manual hello "${invalid#hello/v}" true
+    reject verify "recovery with invalid tag $invalid"
+    reject recheck "platform recheck with invalid tag $invalid"
 done
 echo "Release tag checks passed."
