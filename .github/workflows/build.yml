@@ -131,7 +131,7 @@ jobs:
   monitor:
     name: Check macOS availability
     needs: pack
-    if: ${{ !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' }}
+    if: ${{ !inputs.parent_run_id && !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -139,6 +139,8 @@ jobs:
       actions: write
     outputs:
       status: ${{ steps.watch.outputs.status }}
+    env:
+      WORKFLOW_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       # Always run the controller from the workflow revision, even for an older tag.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -151,6 +153,12 @@ jobs:
           ARTIFACT_ID: ${{ needs.pack.outputs.artifact }}
           WORKFLOW_REF: ${{ github.head_ref || github.ref_name }}
         run: node .github/ci/macos.mjs
+      - name: Clean up the unassigned worker when a newer commit supersedes this run
+        if: cancelled() && steps.watch.outputs.worker != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKER: ${{ steps.watch.outputs.worker }}
+        run: node .github/ci/macos.mjs cleanup
 
   macos:
     name: macOS consumer

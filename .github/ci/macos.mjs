@@ -12,7 +12,15 @@ function unassigned(job) {
         Array.isArray(job.steps) && job.steps.length === 0;
 }
 
-export async function monitor({ read, cancel, now = Date.now, wait = sleep }) {
+export function verifyWorker(run, sha, parentId) {
+    if (run.path !== '.github/workflows/build.yml' || run.event !== 'workflow_dispatch' ||
+        run.run_attempt !== 1 || !/^[0-9a-f]{40}$/.test(sha) || run.head_sha !== sha ||
+        !run.display_title?.endsWith(` · run ${parentId}`)) {
+        throw new Error('The dispatched macOS workflow does not match this revision and parent');
+    }
+}
+
+export async function monitor({ read, cancel, now = Date.now, wait = sleep, cleanup = false }) {
     let jobId;
     let queuedSince;
     let cancelRequested = false;
@@ -36,6 +44,12 @@ export async function monitor({ read, cancel, now = Date.now, wait = sleep }) {
             throw new Error('Unexpected jobs or attempt in the isolated macOS run');
         }
         jobId = job.id;
+
+        if (cleanup) {
+            // A cancelled parent never emits a verification result.
+            if (job.status === 'queued' && unassigned(job)) await cancel();
+            return;
+        }
 
         if (job.status === 'completed') {
             if (job.conclusion === 'success') return 'verified';
@@ -65,7 +79,7 @@ export async function monitor({ read, cancel, now = Date.now, wait = sleep }) {
 async function main() {
     const env = process.env;
     const endpoint = `${env.GITHUB_API_URL}/repos/${env.GITHUB_REPOSITORY}/actions`;
-    async function api(path, body) {
+    async function api(path, body, retries = 2) {
         const response = await fetch(endpoint + path, {
             method: body === undefined ? 'GET' : 'POST',
             headers: {
@@ -76,25 +90,40 @@ async function main() {
             body: JSON.stringify(body),
             signal: AbortSignal.timeout(30_000),
         });
+        // A new run may not be readable yet. Never replay a dispatch or cancellation.
+        if (body === undefined && retries > 0 && (response.status === 404 || response.status >= 500)) {
+            await sleep(2_000);
+            return api(path, undefined, retries - 1);
+        }
         if (!response.ok) throw new Error(`GitHub ${path} returned HTTP ${response.status}`);
         return response;
     }
 
-    if (!/^\d+$/.test(env.ARTIFACT_ID)) throw new Error('Missing package artifact ID');
-    const response = await api('/workflows/build.yml/dispatches', {
-        ref: env.WORKFLOW_REF,
-        inputs: {
-            parent_run_id: env.GITHUB_RUN_ID, artifact_id: env.ARTIFACT_ID,
-            package: env.PACKAGE, version: env.VERSION, commit: env.SOURCE,
-        },
-    });
-    const { workflow_run_id: id } = await response.json();
+    const cleanup = process.argv[2] === 'cleanup';
+    let id = Number(env.WORKER);
+    if (!cleanup) {
+        if (!/^\d+$/.test(env.ARTIFACT_ID)) throw new Error('Missing package artifact ID');
+        const response = await api('/workflows/build.yml/dispatches', {
+            ref: env.WORKFLOW_REF,
+            inputs: {
+                parent_run_id: env.GITHUB_RUN_ID, artifact_id: env.ARTIFACT_ID,
+                package: env.PACKAGE, version: env.VERSION, commit: env.SOURCE,
+            },
+        });
+        id = (await response.json()).workflow_run_id;
+    }
     if (!Number.isSafeInteger(id) || id <= 0 || String(id) === env.GITHUB_RUN_ID) {
         throw new Error('Missing unique macOS workflow run ID');
     }
     const url = `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${id}`;
     console.log(`Monitoring ${url}`);
+    // The ref supplied to dispatch is mutable. Check the workflow SHA separately
+    // from the package source SHA (PR merge commit or an earlier release tag).
+    const run = await api(`/runs/${id}`);
+    verifyWorker(await run.json(), env.WORKFLOW_SHA, env.GITHUB_RUN_ID);
+    if (!cleanup) appendFileSync(env.GITHUB_OUTPUT, `worker=${id}\n`);
     const status = await monitor({
+        cleanup,
         read: async () => {
             const response = await api(`/runs/${id}/jobs`);
             const { jobs, total_count } = await response.json();
@@ -106,6 +135,7 @@ async function main() {
             if (receipt.status !== 202) throw new Error('Cancellation was not accepted');
         },
     });
+    if (cleanup) return;
     if (status === 'deferred') {
         console.log('::warning::macOS was unassigned for five minutes. Installation verification is pending.');
     }

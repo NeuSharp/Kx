@@ -1,6 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { monitor } from './macos.mjs';
+import { monitor, verifyWorker } from './macos.mjs';
+
+test('dispatch must run the expected workflow revision for this parent', () => {
+    const sha = 'a'.repeat(40);
+    const run = {
+        event: 'workflow_dispatch', path: '.github/workflows/build.yml',
+        run_attempt: 1, head_sha: sha, display_title: 'macOS · Kx.Hello 0.1.0 · run 123',
+    };
+    verifyWorker(run, sha, '123');
+    assert.throws(() => verifyWorker(run, 'b'.repeat(40), '123'));
+    assert.throws(() => verifyWorker(run, sha, '23'));
+    assert.throws(() => verifyWorker({ ...run, run_attempt: 2 }, sha, '123'));
+    assert.throws(() => verifyWorker({ ...run, path: '.github/workflows/ci.yml' }, sha, '123'));
+});
 
 const queued = {
     name: 'macOS consumer', labels: ['macos-latest'], id: 75, run_attempt: 1,
@@ -10,6 +23,15 @@ const queued = {
 const running = { ...queued, runner_id: 1, runner_name: 'mac', status: 'in_progress', steps: [{ status: 'in_progress' }] };
 const finished = (conclusion, job = running) => ({ ...job, status: 'completed', conclusion });
 const cancelled = finished('cancelled', { ...queued, runner_id: 0, runner_name: '' });
+
+test('superseded parents clean up only their idle workers and never issue a result', async () => {
+    for (const job of [queued, running, finished('success')]) {
+        let count = 0;
+        const result = await monitor({ read: () => [job], cancel: () => count++, cleanup: true });
+        assert.equal(result, undefined);
+        assert.equal(count, job === queued ? 1 : 0);
+    }
+});
 
 function simulate(state, cancel = () => {}) {
     let time = 0;
