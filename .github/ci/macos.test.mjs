@@ -2,17 +2,22 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { monitor, verifyWorker } from './macos.mjs';
 
-test('dispatch must run the expected workflow revision for this parent', () => {
+test('wait for dispatch metadata and require the expected workflow revision for this parent', async () => {
     const sha = 'a'.repeat(40);
     const run = {
         event: 'workflow_dispatch', path: '.github/workflows/build.yml',
         run_attempt: 1, head_sha: sha, display_title: 'macOS · Kx.Hello 0.1.0 · run 123',
     };
-    verifyWorker(run, sha, '123');
-    assert.throws(() => verifyWorker(run, 'b'.repeat(40), '123'));
-    assert.throws(() => verifyWorker(run, sha, '23'));
-    assert.throws(() => verifyWorker({ ...run, run_attempt: 2 }, sha, '123'));
-    assert.throws(() => verifyWorker({ ...run, path: '.github/workflows/ci.yml' }, sha, '123'));
+    const wait = () => {};
+    const snapshots = [{}, { ...run, display_title: 'Verify NuGet package' }, run];
+    await verifyWorker(() => snapshots.shift(), sha, '123', wait);
+    assert.equal(snapshots.length, 0);
+    await assert.rejects(verifyWorker(() => run, 'b'.repeat(40), '123', wait), /does not match/);
+    await assert.rejects(verifyWorker(() => run, sha, '23', wait), /does not match/);
+    for (const change of [{ run_attempt: 2 }, { path: '.github/workflows/ci.yml' },
+        { event: 'push' }, { display_title: null }]) {
+        await assert.rejects(verifyWorker(() => ({ ...run, ...change }), sha, '123', wait), /does not match/);
+    }
 });
 
 const queued = {

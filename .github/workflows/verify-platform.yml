@@ -89,10 +89,7 @@ jobs:
     runs-on: ${{ needs.tag.outputs.runner }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.tag.outputs.commit }}
-          persist-credentials: false
+      - *main
       - *setup
       - name: Require a single verified artifact ID
         shell: bash
@@ -109,7 +106,13 @@ jobs:
         env:
           PACKAGE: ${{ needs.tag.outputs.package }}
           VERSION: ${{ needs.tag.outputs.version }}
-        run: bash .github/ci/consume.sh "$PACKAGE" "$VERSION" artifacts/public
+          COMMIT: ${{ needs.tag.outputs.commit }}
+        run: |
+          # Keep the SDK and scripts on main. Restore only the historical consumer.
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ && "$PACKAGE" =~ ^Kx(\.[a-zA-Z0-9]+)+$ ]]
+          git merge-base --is-ancestor "$COMMIT" "$GITHUB_SHA"
+          git restore --source="$COMMIT" -- "tests/consumers/$PACKAGE.cs"
+          bash .github/ci/consume.sh "$PACKAGE" "$VERSION" artifacts/public
 
   update:
     needs: [tag, consume]

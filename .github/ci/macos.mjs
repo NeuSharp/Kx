@@ -12,12 +12,22 @@ function unassigned(job) {
         Array.isArray(job.steps) && job.steps.length === 0;
 }
 
-export function verifyWorker(run, sha, parentId) {
-    if (run.path !== '.github/workflows/build.yml' || run.event !== 'workflow_dispatch' ||
-        run.run_attempt !== 1 || !/^[0-9a-f]{40}$/.test(sha) || run.head_sha !== sha ||
-        !run.display_title?.endsWith(` · run ${parentId}`)) {
-        throw new Error('The dispatched macOS workflow does not match this revision and parent');
+export async function verifyWorker(readRun, sha, parentId, wait = sleep) {
+    if (!/^[0-9a-f]{40}$/.test(sha) || !/^\d+$/.test(parentId)) throw new Error('Invalid parent run');
+    // Dispatch can return an ID before the run name and other metadata are populated.
+    // Retry only the read for this ID. Never monitor or cancel an unverified run.
+    let mismatch;
+    for (let attempt = 0; attempt <= 10; attempt++) {
+        if (attempt) await wait(3_000);
+        const run = await readRun();
+        if (run.path !== '.github/workflows/build.yml') mismatch = 'path';
+        else if (run.event !== 'workflow_dispatch') mismatch = 'event';
+        else if (run.run_attempt !== 1) mismatch = 'run_attempt';
+        else if (run.head_sha !== sha) mismatch = 'head_sha';
+        else if (!run.display_title?.endsWith(` · run ${parentId}`)) mismatch = 'display_title';
+        else return;
     }
+    throw new Error(`Dispatched macOS workflow does not match this revision and parent (${mismatch})`);
 }
 
 export async function monitor({ read, cancel, now = Date.now, wait = sleep, cleanup = false }) {
@@ -117,11 +127,10 @@ async function main() {
     }
     const url = `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${id}`;
     console.log(`Monitoring ${url}`);
+    if (!cleanup) appendFileSync(env.GITHUB_OUTPUT, `worker=${id}\n`);
     // The ref supplied to dispatch is mutable. Check the workflow SHA separately
     // from the package source SHA (PR merge commit or an earlier release tag).
-    const run = await api(`/runs/${id}`);
-    verifyWorker(await run.json(), env.WORKFLOW_SHA, env.GITHUB_RUN_ID);
-    if (!cleanup) appendFileSync(env.GITHUB_OUTPUT, `worker=${id}\n`);
+    await verifyWorker(async () => (await api(`/runs/${id}`)).json(), env.WORKFLOW_SHA, env.GITHUB_RUN_ID);
     const status = await monitor({
         cleanup,
         read: async () => {
