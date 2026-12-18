@@ -12,6 +12,10 @@ on:
         description: Stable version (MAJOR.MINOR.PATCH)
         required: true
         type: string
+      resume:
+        description: Resume an existing annotated tag on main without moving it
+        type: boolean
+        default: false
   repository_dispatch:
     types: [product-tag-pushed]
 
@@ -68,6 +72,9 @@ jobs:
 
   build:
     needs: tag
+    permissions:
+      contents: read
+      actions: write
     uses: ./.github/workflows/build.yml
     with:
       package: ${{ needs.tag.outputs.package }}
@@ -122,7 +129,10 @@ jobs:
           path: artifacts/packages
           merge-multiple: true
       - name: Recheck the exact files and live tag before login
+        env:
+          MACOS_STATUS: ${{ needs.build.outputs.macos_status }}
         run: |
+          [[ "$MACOS_STATUS" == verified || "$MACOS_STATUS" == deferred ]]
           dotnet run --file .github/ci/verify-package.cs -- artifacts/packages "$PACKAGE" "$VERSION" "$RELEASE_SOURCE_SHA"
           bash .github/ci/tag.sh verify
       - name: Exchange GitHub OIDC for a short-lived NuGet key
@@ -165,7 +175,7 @@ jobs:
 
   github-release:
     name: Create GitHub Release
-    needs: [tag, readback]
+    needs: [tag, build, readback]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -181,4 +191,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PRODUCT: ${{ needs.tag.outputs.product }}
+          MACOS_STATUS: ${{ needs.build.outputs.macos_status }}
         run: bash .github/ci/release-notes.sh

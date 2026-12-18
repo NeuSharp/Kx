@@ -5,11 +5,19 @@ set -euo pipefail
 fail() { echo "Release tag: $*" >&2; exit 1; }
 
 mode=${1:-}
-[[ $mode == prepare || $mode == verify ]] || fail "Expected prepare or verify"
+[[ $mode == prepare || $mode == verify || $mode == recheck ]] || fail "Expected prepare, verify or recheck"
 [[ $GITHUB_REF == refs/heads/main && $GITHUB_SHA =~ ^[0-9a-f]{40}$ &&
     $(git rev-parse HEAD) == "$GITHUB_SHA" ]] || fail "Check out the triggering main commit"
-[[ $mode != prepare || $GITHUB_EVENT_NAME == workflow_dispatch ]] ||
-    fail "Only a manual dispatch can create a tag"
+
+# Both recovery and platform rechecks must reuse an existing annotation.
+resume=false
+if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+    resume=$(jq -er '(.inputs.resume // false | tostring) | select(. == "true" or . == "false")' \
+        "$GITHUB_EVENT_PATH") || fail "Expected a boolean resume input"
+    if [[ $mode == recheck ]]; then resume=true; fi
+elif [[ $mode != verify ]]; then
+    fail "Only manual dispatches can prepare or recheck a tag"
+fi
 
 # Validate the entire input before exposing any of it to Git or workflow outputs.
 ref=$(jq -er --arg event "$GITHUB_EVENT_NAME" '
@@ -42,7 +50,7 @@ check_source() {
         fail "Missing $package project at the release commit"
 }
 
-if [[ $mode == prepare ]]; then
+if [[ $mode == prepare && $resume == false ]]; then
     check_source "$GITHUB_SHA"
     existing=$(git ls-remote --refs origin "$ref")
     if [[ -z $existing ]]; then
@@ -53,14 +61,14 @@ if [[ $mode == prepare ]]; then
 fi
 
 # Fetch the live ref without trusting a cached tag. Reject lightweight, nested and renamed tags.
-git fetch --quiet --no-tags origin "$ref"
+git fetch --quiet --no-tags origin "$ref" || fail "Cannot fetch the existing tag $tag"
 oid=$(git rev-parse FETCH_HEAD)
 commit=$(git rev-parse 'FETCH_HEAD^{commit}')
 header=$(git cat-file tag "$oid" | sed -n '1,3p') || fail "Expected an annotated tag"
 [[ $header == "$(printf 'object %s\ntype commit\ntag %s' "$commit" "$tag")" ]] ||
     fail "Annotation must name $tag and point directly to the commit"
 if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
-    [[ $commit == "$GITHUB_SHA" ]] || fail "$tag already points at a different commit"
+    [[ $resume == true || $commit == "$GITHUB_SHA" ]] || fail "$tag already points at a different commit"
 else
     jq -e --arg oid "$oid" --arg commit "$commit" '
         .client_payload.push | .tag_oid == $oid and

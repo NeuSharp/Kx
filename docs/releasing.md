@@ -27,12 +27,35 @@ for a rehearsal that only produces development packages. No release tag is neede
 1. A direct tag push forwards its annotation ID to `release.yml` on `main`. A manual run continues in the same workflow.
    The workflow checks the live annotation, product registration, source commit and ancestry on `main`.
 2. The build passes the resolved version to MSBuild, tests the selected library and packs it once.
-   Linux, macOS and Windows consumers install the same artifact. CodeQL and Gitleaks run against the selected revision.
+   Linux and Windows must install the artifact successfully. The macOS consumer downloads the same artifact
+   by ID in an isolated run. CodeQL and Gitleaks scan the selected revision.
 3. The publish job checks the artifact and live tag again. Only this job can request a NuGet credential using GitHub OIDC.
    It pushes the selected package and its matching symbols.
 4. After indexing, the workflow downloads the package from NuGet.org, checks its signature,
    compares every payload file with the candidate and runs the consumer again.
-   The last job rechecks the tag and creates a GitHub Release with changes for that product.
+   The last job rechecks the tag and creates a GitHub Release with product changes and a platform verification table.
+
+## macOS runner availability
+
+The controller watches the macOS job for five continuous minutes in the queue. It cancels only
+the isolated run, then checks that GitHub recorded a cancellation with no assigned runner or steps.
+Only this outcome permits a **Deferred** result. A failed test, an execution timeout, manual
+cancellation or ambiguous runner state blocks publication. The job summary links to the macOS run.
+
+The same check runs during CI. Fork and Dependabot pull requests have read-only tokens, so they
+keep the native macOS job and require it to pass.
+
+To fill in a deferred result, run [Verify Platform](https://github.com/NeuSharp/Kx/actions/workflows/verify-platform.yml)
+on `main` with the product key, published version and platform. This checks the public NuGet signature
+and source revision and runs the tagged consumer. A successful run updates the verification table
+on the existing release. It cannot publish packages or create tags.
+
+## Resume a release
+
+To use updated workflow logic after an interrupted release, select **Resume** in **Release Product**
+on `main` with the original product and version. The annotation must already exist and point directly to
+a commit on `main`. The workflow rebuilds from that commit using the current release controls.
+Check that the previous run has stopped before resuming.
 
 If a transient error interrupts publication, rerun the failed jobs on the original run.
 A duplicate version still has to pass public content verification. If the published files differ,
