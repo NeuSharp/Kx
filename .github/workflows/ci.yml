@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      packages: ${{ steps.products.outputs.packages }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+          skip-lts-prepass: true
+      - name: Validate the product registry and release selector
+        id: products
+        run: |
+          registry=.github/ci/products.json
+          jq -e 'length > 0 and (keys | all(test("^[a-z][a-z0-9-]*$"))) and
+            (map(ascii_downcase) | unique | length) == length and
+            all(.[]; test("^Kx(\\.[A-Za-z0-9]+)+$"))' "$registry"
+          diff -u <(jq -r 'keys[]' "$registry") <(yq '.on.workflow_dispatch.inputs.product.options[]' .github/workflows/release.yml | sort)
+          diff -u <(jq -r '.[]' "$registry" | sort) <(find src -name '*.csproj' -exec basename {} .csproj \; | sort)
+          echo "packages=$(jq -c '[.[]]' "$registry")" >> "$GITHUB_OUTPUT"
+      - name: Test both tag entry points in an isolated repository
+        run: bash .github/ci/tag.test.sh
+      - name: Lint workflows
+        run: |
+          curl -fsSL --retry 3 https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o "$RUNNER_TEMP/actionlint.tar.gz"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint"
+          shellcheck .github/ci/*.sh
+      - name: Check locked dependencies and formatting
+        run: |
+          dotnet restore Kx.slnx --locked-mode
+          dotnet format Kx.slnx --verify-no-changes --no-restore
+          dotnet format whitespace .github/ci/verify-package.cs --verify-no-changes
+          dotnet format whitespace tests/consumers --folder --verify-no-changes
+
+  rehearsal:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(needs.check.outputs.packages) }}
+    uses: ./.github/workflows/build.yml
+    with:
+      package: ${{ matrix.package }}
+      version: 0.0.0-ci.${{ github.run_id }}.${{ github.run_attempt }}
+      commit: ${{ github.sha }}
+
+  security:
+    uses: ./.github/workflows/security.yml
+    permissions:
+      contents: read
+      security-events: write
+    with:
+      commit: ${{ github.sha }}
+      ref: ${{ github.ref }}
+
+  verification:
+    # Keep this required check name stable as the product and OS matrices grow.
+    name: CI / Verification
+    needs: [check, rehearsal, security]
+    if: always()
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require all checks, including every package rehearsal
+        env:
+          CHECK: ${{ needs.check.result }}
+          REHEARSAL: ${{ needs.rehearsal.result }}
+          SECURITY: ${{ needs.security.result }}
+        run: |
+          printf 'Checks %s, rehearsal %s, security %s\n' "$CHECK" "$REHEARSAL" "$SECURITY"
+          [[ "$CHECK" == success && "$REHEARSAL" == success && "$SECURITY" == success ]]
