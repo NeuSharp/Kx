@@ -106,11 +106,13 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Require every planned check
-        run: >-
-          exit ${{ (needs.plan.result != 'success' || !(
-            (needs.plan.outputs.docs == 'true' && needs.tooling.result == 'skipped' &&
-             needs.rehearsal.result == 'skipped' && needs.security.result == 'skipped') ||
-            (needs.plan.outputs.docs == 'false' && needs.rehearsal.result == 'success' &&
-             needs.security.result == 'success' &&
-             ((needs.plan.outputs.tooling == 'true' && needs.tooling.result == 'success') ||
-              (needs.plan.outputs.tooling == 'false' && needs.tooling.result == 'skipped'))))) && 1 || 0 }}
+        env:
+          VERIFIED: >-
+            ${{ needs.plan.result == 'success' && (
+              (needs.plan.outputs.docs == 'true' && needs.tooling.result == 'skipped' &&
+               needs.rehearsal.result == 'skipped' && needs.security.result == 'skipped') ||
+              (needs.plan.outputs.docs == 'false' && needs.rehearsal.result == 'success' &&
+               needs.security.result == 'success' &&
+               ((needs.plan.outputs.tooling == 'true' && needs.tooling.result == 'success') ||
+                (needs.plan.outputs.tooling == 'false' && needs.tooling.result == 'skipped')))) }}
+        run: test "$VERIFIED" = true
