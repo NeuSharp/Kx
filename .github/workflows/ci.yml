@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       docs: ${{ steps.changes.outputs.docs }}
-      tooling: ${{ steps.changes.outputs.tooling }}
+      tooling: ${{ steps.select.outputs.tooling }}
       matrix: ${{ steps.select.outputs.matrix }}
     env:
       BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
@@ -30,25 +30,26 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      # Classify Markdown before installing an SDK or compiling the build host.
       - id: changes
-        run: node .github/ci/select.mjs changes
+        run: |
+          docs=false
+          if [[ -n "$BASE_SHA" && ! "$BASE_SHA" =~ ^0+$ ]] &&
+             git diff --quiet --no-renames "$BASE_SHA" HEAD -- . ':(exclude,icase)*.md' &&
+             ! git diff --quiet "$BASE_SHA" HEAD --; then
+            docs=true
+          fi
+          echo "docs=$docs" >> "$GITHUB_OUTPUT"
       - if: steps.changes.outputs.docs == 'false'
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
           skip-lts-prepass: true
       - id: select
+        if: steps.changes.outputs.docs == 'false'
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then unset PR_TITLE; fi
-          node .github/ci/select.mjs
-      - name: Check solution membership without restoring unrelated projects
-        if: steps.changes.outputs.docs == 'false'
-        shell: bash
-        run: |
-          dotnet sln Kx.slnx list | grep -E '\.csproj$' | sort > "$RUNNER_TEMP/solution"
-          git ls-files 'src/*.csproj' 'tests/*.csproj' | sort | diff -u - "$RUNNER_TEMP/solution"
+        run: dotnet run --project eng/Kx.Build -- SelectProjects
 
   tooling:
     needs: plan
@@ -63,18 +64,8 @@ jobs:
         with:
           global-json-file: global.json
           skip-lts-prepass: true
-      - name: Test release tags, runner timeouts and platform reports
-        run: |
-          bash .github/ci/tag.test.sh
-          node --test .github/ci/*.test.mjs
-      - name: Lint workflows
-        run: |
-          curl -fsSL --retry 3 https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o "$RUNNER_TEMP/actionlint.tar.gz"
-          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
-          "$RUNNER_TEMP/actionlint"
-          shellcheck .github/ci/*.sh
-      - run: dotnet format whitespace .github/ci/verify-package.cs --verify-no-changes
+      - run: dotnet run --project eng/Kx.Build -- CheckTooling
+      - run: dotnet run --no-build --project eng/Kx.Build -- LintWorkflows
 
   rehearsal:
     needs: plan
@@ -115,17 +106,11 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Require every planned check
-        env:
-          PLAN: ${{ needs.plan.result }}
-          DOCS: ${{ needs.plan.outputs.docs }}
-          TOOLING_REQUIRED: ${{ needs.plan.outputs.tooling }}
-          TOOLING: ${{ needs.tooling.result }}
-          REHEARSAL: ${{ needs.rehearsal.result }}
-          SECURITY: ${{ needs.security.result }}
-        run: |
-          case "$PLAN:$DOCS:$TOOLING_REQUIRED:$TOOLING:$REHEARSAL:$SECURITY" in
-            success:true:false:skipped:skipped:skipped) echo 'Markdown only' ;;
-            success:false:false:skipped:success:success) echo 'Selected projects verified' ;;
-            success:false:true:success:success:success) echo 'Tooling and selected projects verified' ;;
-            *) echo '::error::One or more planned checks did not succeed'; exit 1 ;;
-          esac
+        run: >-
+          exit ${{ (needs.plan.result != 'success' || !(
+            (needs.plan.outputs.docs == 'true' && needs.tooling.result == 'skipped' &&
+             needs.rehearsal.result == 'skipped' && needs.security.result == 'skipped') ||
+            (needs.plan.outputs.docs == 'false' && needs.rehearsal.result == 'success' &&
+             needs.security.result == 'success' &&
+             ((needs.plan.outputs.tooling == 'true' && needs.tooling.result == 'success') ||
+              (needs.plan.outputs.tooling == 'false' && needs.tooling.result == 'skipped'))))) && 1 || 0 }}

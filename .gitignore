@@ -39,3 +39,8 @@ Desktop.ini
 *.snk
 *.usersecrets
 *.pubxml
+
+# NUKE local state and generated schema
+/.nuke/temp/
+/.nuke/build.schema.json
+/.nuke/parameters.*.json
