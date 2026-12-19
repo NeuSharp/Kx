@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RestoreLockedMode Condition="'$(CI)' == 'true'">true</RestoreLockedMode>
+    <OutputType>Exe</OutputType>
+    <!-- NUKE expects argv[0] to point to the managed assembly on .NET 11. -->
+    <UseAppHost>false</UseAppHost>
+    <RunWorkingDirectory>$(MSBuildProjectDirectory)/../..</RunWorkingDirectory>
+    <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Nuke.Build" />
+    <InternalsVisibleTo Include="Kx.Build.Tests" />
+  </ItemGroup>
+</Project>

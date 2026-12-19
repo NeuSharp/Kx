@@ -23,11 +23,18 @@ Console.WriteLine(Greeting.SayHello("NeuSharp")); // Hello, NeuSharp!
 Install the [SDK](https://dotnet.microsoft.com/download/dotnet/11.0) pinned in
 [global.json](global.json). All projects target .NET 11 with C# 15.
 
+Run once per clone with Git 2.54 or later to enable staged and outgoing snapshot checks.
+The build uses the pinned NUKE dependency without a global tool installation.
+
 ```sh
-dotnet restore Kx.slnx --locked-mode
-dotnet format Kx.slnx --verify-no-changes --no-restore
-dotnet build Kx.slnx -c Release --no-restore
-dotnet test --solution Kx.slnx -c Release --no-build --minimum-expected-tests 1
+dotnet run --project eng/Kx.Build -- InstallHooks
+```
+
+Verify all projects or select project keys and their affected dependents.
+
+```sh
+dotnet run --project eng/Kx.Build -- Verify
+dotnet run --project eng/Kx.Build -- Verify --projects hello
 ```
 
 [Contributing](CONTRIBUTING.md) · [Releases](https://github.com/NeuSharp/Kx/releases) · [MIT license](LICENSE) · [Report a security issue](SECURITY.md)

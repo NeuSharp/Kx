@@ -17,14 +17,15 @@ jobs:
       contents: write
     steps:
       # Never run scripts from the tag with a write token. The receiver runs on main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+          skip-lts-prepass: true
       - name: Forward the live annotation and original push
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          [[ "$GITHUB_REF_NAME" =~ ^[a-z][a-z0-9-]*/v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          oid=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" \
-            --jq 'select(.object.type == "tag") | .object.sha')
-          [[ "$oid" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Use an annotated product tag"; exit 1; }
-          jq --arg sha "$GITHUB_SHA" --arg tag_oid "$oid" \
-            '{event_type:"product-tag-pushed", client_payload:{push:({ref, before, after, created, deleted, forced} + {$sha, $tag_oid})}}' \
-            "$GITHUB_EVENT_PATH" | gh api "repos/$GITHUB_REPOSITORY/dispatches" --method POST --input -
+        run: dotnet run --project eng/Kx.Build -- ForwardTag
