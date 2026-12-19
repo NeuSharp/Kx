@@ -43,17 +43,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.commit }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      # A resumed tag can predate the selector and the per-project build script.
-      - if: inputs.commit != github.sha
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          path: .release-tools
-          sparse-checkout: .github/ci
-          persist-credentials: false
+      - name: Resolve an earlier release from the triggering main history
+        if: inputs.commit != github.sha
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/main && "$SOURCE" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          ancestor=$(git merge-base "$GITHUB_SHA" "$SOURCE")
+          test "$ancestor" = "$SOURCE"
+          # Historical tags can predate the current validation scripts.
+          cp -R .github/ci "$RUNNER_TEMP/release-tools"
+          git switch --detach "$ancestor"
       - &setup
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
@@ -66,7 +67,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE"
           tools=.github/ci
-          if [[ "$SOURCE" != "$GITHUB_SHA" ]]; then tools=".release-tools/$tools"; fi
+          if [[ "$SOURCE" != "$GITHUB_SHA" ]]; then tools="$RUNNER_TEMP/release-tools"; fi
           bash "$tools/check-project.sh" "$PACKAGE" "$VERSION" "$PACKABLE" "$DEPENDENCIES"
           if [[ "$PACKABLE" == true ]]; then cp "tests/consumers/$PACKAGE.cs" artifacts/packages/consumer.cs; fi
       - id: upload
@@ -101,7 +102,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.commit }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - *setup
       - name: Require a single artifact ID
@@ -116,7 +117,7 @@ jobs:
           path: artifacts/packages
       - name: Run an independent consumer with an empty package cache
         shell: bash
-        run: bash .github/ci/consume.sh "$PACKAGE" "$VERSION" artifacts/packages
+        run: bash .github/ci/consume.sh "$PACKAGE" "$VERSION" artifacts/packages artifacts/packages/consumer.cs
 
   monitor:
     name: Check macOS availability

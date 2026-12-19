@@ -16,7 +16,7 @@ if [[ "$version" == *-ci.* && -d "$source/dependencies" ]]; then
     pattern='Kx.*'
 fi
 cp global.json "$work/"
-cp "tests/consumers/$package.cs" "$work/app/Program.cs"
+cp "${4:-tests/consumers/$package.cs}" "$work/app/Program.cs"
 cd "$work/app"
 
 # Rehearsals use the local project closure. Releases resolve dependencies publicly.

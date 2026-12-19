@@ -69,7 +69,4 @@ jobs:
           path: artifacts/packages
       - name: Run the consumer packaged with the candidate
         shell: bash
-        run: |
-          mkdir -p tests/consumers
-          cp artifacts/packages/consumer.cs "tests/consumers/$PACKAGE.cs"
-          bash .github/ci/consume.sh "$PACKAGE" "$VERSION" artifacts/packages
+        run: bash .github/ci/consume.sh "$PACKAGE" "$VERSION" artifacts/packages artifacts/packages/consumer.cs
