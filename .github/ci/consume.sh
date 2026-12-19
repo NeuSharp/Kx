@@ -10,11 +10,16 @@ trap 'rm -rf "$work"' EXIT
 
 mkdir "$work/feed" "$work/app"
 cp "$source/$package.$version.nupkg" "$work/feed/"
+pattern=$package
+if [[ "$version" == *-ci.* && -d "$source/dependencies" ]]; then
+    cp "$source"/dependencies/*.nupkg "$work/feed/"
+    pattern='Kx.*'
+fi
 cp global.json "$work/"
 cp "tests/consumers/$package.cs" "$work/app/Program.cs"
 cd "$work/app"
 
-# NuGet gives the exact ID precedence over the wildcard for dependencies.
+# Rehearsals use the local project closure. Releases resolve dependencies publicly.
 cat > NuGet.config <<EOF_CONFIG
 <configuration>
   <packageSources>
@@ -23,7 +28,7 @@ cat > NuGet.config <<EOF_CONFIG
     <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
   </packageSources>
   <packageSourceMapping>
-    <packageSource key="candidate"><package pattern="$package" /></packageSource>
+    <packageSource key="candidate"><package pattern="$pattern" /></packageSource>
     <packageSource key="nuget.org"><package pattern="*" /></packageSource>
   </packageSourceMapping>
 </configuration>

@@ -28,7 +28,7 @@ else
         printf '[%s %s on NuGet.org](https://www.nuget.org/packages/%s/%s)\n\n' "$PACKAGE" "$VERSION" "$PACKAGE" "$VERSION"
         printf '    dotnet package add %s --version %s\n\n' "$PACKAGE" "$VERSION"
         git log --no-merges --format='- %s (%h)' "$range" -- \
-            "src/$PACKAGE" "tests/$PACKAGE.Tests" "tests/consumers/$PACKAGE.cs" Directory.Build.props Directory.Packages.props
+            "src/$PACKAGE" "tests/$PACKAGE.Tests" "tests/consumers/$PACKAGE.cs" Directory.Build.props Directory.Build.targets Directory.Packages.props
     } > "$before"
 fi
 

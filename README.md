@@ -2,8 +2,7 @@
 
 [![CI](https://github.com/NeuSharp/Kx/actions/workflows/ci.yml/badge.svg)](https://github.com/NeuSharp/Kx/actions/workflows/ci.yml)
 
-Kx is a collection of independently versioned C# libraries from NeuSharp.
-Each library has its own NuGet package, tests and release tags.
+NeuSharp publishes each Kx library as an independently versioned NuGet package.
 
 | Package | What it does | Tag format |
 | --- | --- | --- |
@@ -31,7 +30,4 @@ dotnet build Kx.slnx -c Release --no-restore
 dotnet test --solution Kx.slnx -c Release --no-build --minimum-expected-tests 1
 ```
 
-See [Contributing](CONTRIBUTING.md) for local package checks and [Releasing](docs/releasing.md)
-for the per-package release process. Changes are recorded in [GitHub Releases](https://github.com/NeuSharp/Kx/releases).
-
-[MIT license](LICENSE) · [Report a security issue](SECURITY.md)
+[Contributing](CONTRIBUTING.md) · [Releases](https://github.com/NeuSharp/Kx/releases) · [MIT license](LICENSE) · [Report a security issue](SECURITY.md)

@@ -11,7 +11,6 @@ using Kx.Hello;
 
 Console.WriteLine(Greeting.SayHello());              // Hello, World!
 Console.WriteLine(Greeting.SayHello("  NeuSharp ")); // Hello, NeuSharp!
-Console.WriteLine(Greeting.SayHello("小明"));        // Hello, 小明!
 ```
 
 `SayHello` trims whitespace around the name and keeps spaces inside it.

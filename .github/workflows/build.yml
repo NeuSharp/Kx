@@ -27,6 +27,12 @@ on:
         required: true
   workflow_call:
     inputs:
+      packable:
+        type: boolean
+        default: true
+      dependencies:
+        type: string
+        default: ''
       package:
         required: true
         type: string
@@ -60,30 +66,35 @@ jobs:
     outputs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
-      - &checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.commit }}
+          persist-credentials: false
+          fetch-depth: 0
+      # A resumed tag can predate the selector and the per-project build script.
+      - if: inputs.commit != github.sha
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
+          sparse-checkout: .github/ci
           persist-credentials: false
       - &setup
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
           skip-lts-prepass: true
-      - name: Restore, build and test the selected library
+      - name: Check the selected project and its package
+        env:
+          PACKABLE: ${{ inputs.packable }}
+          DEPENDENCIES: ${{ inputs.dependencies }}
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE"
-          tests="tests/$PACKAGE.Tests/$PACKAGE.Tests.csproj"
-          dotnet restore "$tests" --locked-mode
-          dotnet build "$tests" -c Release --no-restore -p:Version="$VERSION"
-          dotnet test --project "$tests" -c Release --no-build --minimum-expected-tests 1 \
-            --report-trx --coverage --coverage-output-format cobertura --results-directory artifacts/results
-      - name: Pack once and check the package, symbols and source revision
-        run: |
-          dotnet pack "src/$PACKAGE/$PACKAGE.csproj" -c Release --no-build \
-            -p:Version="$VERSION" --output artifacts/packages
-          dotnet run --file .github/ci/verify-package.cs -- artifacts/packages "$PACKAGE" "$VERSION" "$SOURCE"
+          tools=.github/ci
+          if [[ "$SOURCE" != "$GITHUB_SHA" ]]; then tools=".release-tools/$tools"; fi
+          bash "$tools/check-project.sh" "$PACKAGE" "$VERSION" "$PACKABLE" "$DEPENDENCIES"
       - id: upload
+        if: inputs.packable
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nuget-${{ inputs.package }}-${{ inputs.version }}
@@ -102,6 +113,7 @@ jobs:
 
   consume:
     needs: pack
+    if: inputs.packable
     name: Install on ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -111,7 +123,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
-      - *checkout
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
       - *setup
       - name: Require a single artifact ID
         shell: bash
@@ -131,7 +147,7 @@ jobs:
   monitor:
     name: Check macOS availability
     needs: pack
-    if: ${{ !inputs.parent_run_id && !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' }}
+    if: ${{ inputs.packable && !inputs.parent_run_id && !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
