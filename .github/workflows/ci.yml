@@ -123,10 +123,9 @@ jobs:
           REHEARSAL: ${{ needs.rehearsal.result }}
           SECURITY: ${{ needs.security.result }}
         run: |
-          [[ "$PLAN" == success ]]
-          [[ "$TOOLING_REQUIRED:$TOOLING" == true:success || "$TOOLING_REQUIRED:$TOOLING" == false:skipped ]]
-          case "$DOCS:$REHEARSAL:$SECURITY" in
-            true:skipped:skipped) echo 'Markdown only' ;;
-            false:success:success) echo 'Selected projects verified' ;;
-            *) exit 1 ;;
+          case "$PLAN:$DOCS:$TOOLING_REQUIRED:$TOOLING:$REHEARSAL:$SECURITY" in
+            success:true:false:skipped:skipped:skipped) echo 'Markdown only' ;;
+            success:false:false:skipped:success:success) echo 'Selected projects verified' ;;
+            success:false:true:success:success:success) echo 'Tooling and selected projects verified' ;;
+            *) echo '::error::One or more planned checks did not succeed'; exit 1 ;;
           esac

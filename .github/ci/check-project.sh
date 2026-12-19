@@ -9,8 +9,8 @@ dependencies=${4:-}
 tools=$(dirname "$0")
 # The runner's VERSION environment variable otherwise sets MSBuild's Version on every project.
 unset VERSION
-[[ "$package" =~ ^Kx(\.[A-Za-z0-9]+)+$ && "$packable" =~ ^(true|false)$ ]]
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-ci\.[0-9]+\.[0-9]+)?$ ]]
+[[ "$package" =~ ^Kx(\.[A-Za-z0-9]+)+$ && "$packable" =~ ^(true|false)$ ]] || exit 1
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-ci\.[0-9]+\.[0-9]+)?$ ]] || exit 1
 library="src/$package/$package.csproj"
 tests="tests/$package.Tests/$package.Tests.csproj"
 props=(-p:Configuration=Release)
@@ -40,10 +40,10 @@ dotnet pack "$library" --no-build "${props[@]}" --output artifacts/packages
 dotnet run --file "$tools/verify-package.cs" -- artifacts/packages "$package" "$version" "$(git rev-parse HEAD)"
 
 if [[ -n "$dependencies" ]]; then
-    [[ "$version" == *-ci.* ]]
+    [[ "$version" == *-ci.* ]] || exit 1
     read -ra ids <<< "$dependencies"
     for id in "${ids[@]}"; do
-        [[ "$id" =~ ^Kx(\.[A-Za-z0-9]+)+$ && "$id" != "$package" ]]
+        [[ "$id" =~ ^Kx(\.[A-Za-z0-9]+)+$ && "$id" != "$package" ]] || exit 1
         dotnet pack "src/$id/$id.csproj" --no-build "${props[@]}" --output artifacts/packages/dependencies
     done
 fi
