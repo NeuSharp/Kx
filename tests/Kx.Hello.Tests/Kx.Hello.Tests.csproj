@@ -1,11 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <EnableMSTestRunner>true</EnableMSTestRunner>
-    <OutputType>Exe</OutputType>
-  </PropertyGroup>
-
   <ItemGroup>
-    <PackageReference Include="MSTest" />
     <ProjectReference Include="../../src/Kx.Hello/Kx.Hello.csproj" />
   </ItemGroup>
 </Project>

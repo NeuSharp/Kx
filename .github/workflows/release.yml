@@ -4,10 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       product:
-        description: Product to publish
+        description: Project key to publish (for example, hello)
         required: true
-        type: choice
-        options: [hello]
+        type: string
       version:
         description: Stable version (MAJOR.MINOR.PATCH)
         required: true
@@ -39,6 +38,11 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
+      - &setup
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+          skip-lts-prepass: true
       - id: create
         run: bash .github/ci/tag.sh prepare
 
@@ -65,6 +69,7 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - *setup
       - id: resolve
         env:
           RELEASE_TAG_OID: ${{ needs.prepare.outputs.tag_oid }}
@@ -75,7 +80,7 @@ jobs:
     permissions:
       contents: read
       actions: write
-    uses: ./.github/workflows/build.yml
+    uses: ./.github/workflows/package.yml
     with:
       package: ${{ needs.tag.outputs.package }}
       version: ${{ needs.tag.outputs.version }}
@@ -112,11 +117,7 @@ jobs:
       TAG: ${{ needs.tag.outputs.tag }}
     steps:
       - *main
-      - &setup
-        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          global-json-file: global.json
-          skip-lts-prepass: true
+      - *setup
       - &require-artifact
         name: Require a single verified artifact ID
         env:
@@ -186,6 +187,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - *main
+      - *setup
       - run: bash .github/ci/tag.sh verify
       - name: Write package-specific release notes
         env:

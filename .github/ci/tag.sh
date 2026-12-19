@@ -34,20 +34,28 @@ ref=$(jq -er --arg event "$GITHUB_EVENT_NAME" '
 tag=${ref#refs/tags/}
 product=${tag%/*}
 version=${tag#*/v}
-package=$(jq -er --arg key "$product" '
-    .[$key] | strings | select(test("\\AKx(\\.[A-Za-z0-9]+)+\\z"))
-' .github/ci/products.json) || fail "Unknown product or invalid package ID for $product"
 
 git fetch --quiet --no-tags origin refs/heads/main
 main=$(git rev-parse FETCH_HEAD)
+git merge-base --is-ancestor "$GITHUB_SHA" "$main" || fail "Triggering revision is no longer on main"
+
+package=''
 check_source() {
     if ! git merge-base --is-ancestor "$1" "$main" || ! git merge-base --is-ancestor "$1" "$GITHUB_SHA"; then
         fail "The release commit must be on both the triggering and current main"
     fi
-    git cat-file blob "$1:.github/ci/products.json" | jq -e --arg key "$product" --arg id "$package" \
-        '.[$key] == $id' >/dev/null || fail "Product registration differs at the release commit"
-    [[ $(git cat-file -t "$1:src/$package/$package.csproj") == blob ]] ||
+    # Evaluate only the trusted main checkout, even when resuming a previous release.
+    if [[ -z $package ]]; then
+        package=$(node .github/ci/projects.mjs resolve "$product") || fail "Cannot resolve product $product"
+        [[ $package =~ ^Kx(\.[A-Za-z0-9]+)+$ ]] || fail "Invalid package ID for $product"
+    fi
+    local project="src/$package/$package.csproj"
+    [[ $(git ls-tree "$1" -- "$project") =~ ^100(644|755)[[:space:]]blob[[:space:]] ]] ||
         fail "Missing $package project at the release commit"
+    if [[ $1 != "$GITHUB_SHA" ]] && git cat-file -e "$1:.github/ci/products.json" 2>/dev/null; then
+        git cat-file blob "$1:.github/ci/products.json" | jq -e --arg key "$product" --arg id "$package" \
+            '.[$key] == $id' >/dev/null || fail "Product registration differs at the release commit"
+    fi
 }
 
 if [[ $mode == prepare && $resume == false ]]; then

@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, edited]
   merge_group:
   workflow_dispatch:
 
@@ -15,11 +16,45 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      docs: ${{ steps.changes.outputs.docs }}
+      tooling: ${{ steps.changes.outputs.tooling }}
+      matrix: ${{ steps.select.outputs.matrix }}
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: changes
+        run: node .github/ci/select.mjs changes
+      - if: steps.changes.outputs.docs == 'false'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+          skip-lts-prepass: true
+      - id: select
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then unset PR_TITLE; fi
+          node .github/ci/select.mjs
+      - name: Check solution membership without restoring unrelated projects
+        if: steps.changes.outputs.docs == 'false'
+        shell: bash
+        run: |
+          dotnet sln Kx.slnx list | grep -E '\.csproj$' | sort > "$RUNNER_TEMP/solution"
+          git ls-files 'src/*.csproj' 'tests/*.csproj' | sort | diff -u - "$RUNNER_TEMP/solution"
+
+  tooling:
+    needs: plan
+    if: needs.plan.outputs.tooling == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    outputs:
-      packages: ${{ steps.products.outputs.packages }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -28,16 +63,6 @@ jobs:
         with:
           global-json-file: global.json
           skip-lts-prepass: true
-      - name: Validate the product registry and release selector
-        id: products
-        run: |
-          registry=.github/ci/products.json
-          jq -e 'length > 0 and (keys | all(test("^[a-z][a-z0-9-]*$"))) and
-            (map(ascii_downcase) | unique | length) == length and
-            all(.[]; test("^Kx(\\.[A-Za-z0-9]+)+$"))' "$registry"
-          diff -u <(jq -r 'keys[]' "$registry") <(yq '.on.workflow_dispatch.inputs.product.options[]' .github/workflows/release.yml | sort)
-          diff -u <(jq -r '.[]' "$registry" | sort) <(find src -name '*.csproj' -exec basename {} .csproj \; | sort)
-          echo "packages=$(jq -c '[.[]]' "$registry")" >> "$GITHUB_OUTPUT"
       - name: Test release tags, runner timeouts and platform reports
         run: |
           bash .github/ci/tag.test.sh
@@ -49,29 +74,29 @@ jobs:
           tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
           shellcheck .github/ci/*.sh
-      - name: Check locked dependencies and formatting
-        run: |
-          dotnet restore Kx.slnx --locked-mode
-          dotnet format Kx.slnx --verify-no-changes --no-restore
-          dotnet format whitespace .github/ci/verify-package.cs --verify-no-changes
-          dotnet format whitespace tests/consumers --folder --verify-no-changes
+      - run: dotnet format whitespace .github/ci/verify-package.cs --verify-no-changes
 
   rehearsal:
-    needs: check
+    needs: plan
+    if: needs.plan.outputs.docs == 'false'
     permissions:
       contents: read
       actions: write
     strategy:
       fail-fast: false
       matrix:
-        package: ${{ fromJSON(needs.check.outputs.packages) }}
-    uses: ./.github/workflows/build.yml
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    uses: ./.github/workflows/package.yml
     with:
       package: ${{ matrix.package }}
+      packable: ${{ matrix.packable }}
+      dependencies: ${{ matrix.dependencies }}
       version: 0.0.0-ci.${{ github.run_id }}.${{ github.run_attempt }}
       commit: ${{ github.sha }}
 
   security:
+    needs: plan
+    if: needs.plan.outputs.docs == 'false'
     uses: ./.github/workflows/security.yml
     permissions:
       contents: read
@@ -83,17 +108,24 @@ jobs:
   verification:
     # Keep this required check name stable as the product and OS matrices grow.
     name: CI / Verification
-    needs: [check, rehearsal, security]
+    needs: [plan, tooling, rehearsal, security]
     if: always()
     permissions: {}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require all checks, including every package rehearsal
+      - name: Require every planned check
         env:
-          CHECK: ${{ needs.check.result }}
+          PLAN: ${{ needs.plan.result }}
+          DOCS: ${{ needs.plan.outputs.docs }}
+          TOOLING_REQUIRED: ${{ needs.plan.outputs.tooling }}
+          TOOLING: ${{ needs.tooling.result }}
           REHEARSAL: ${{ needs.rehearsal.result }}
           SECURITY: ${{ needs.security.result }}
         run: |
-          printf 'Checks %s, rehearsal %s, security %s\n' "$CHECK" "$REHEARSAL" "$SECURITY"
-          [[ "$CHECK" == success && "$REHEARSAL" == success && "$SECURITY" == success ]]
+          case "$PLAN:$DOCS:$TOOLING_REQUIRED:$TOOLING:$REHEARSAL:$SECURITY" in
+            success:true:false:skipped:skipped:skipped) echo 'Markdown only' ;;
+            success:false:false:skipped:success:success) echo 'Selected projects verified' ;;
+            success:false:true:success:success:success) echo 'Tooling and selected projects verified' ;;
+            *) echo '::error::One or more planned checks did not succeed'; exit 1 ;;
+          esac

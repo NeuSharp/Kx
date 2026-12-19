@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Exercise both release entry points using an isolated local origin.
 set -euo pipefail
-script="$(cd "$(dirname "$0")" && pwd)/tag.sh"
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+script="$root/.github/ci/tag.sh"
 temp=$(mktemp -d)
 trap 'find "$temp" -depth -delete' EXIT
 export GIT_ALLOW_PROTOCOL=file GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -12,11 +13,36 @@ git config user.name Tester
 git config user.email test@example.com
 git config advice.nestedTag false
 git remote add origin "$temp/origin.git"
-mkdir -p .github/ci src/Kx.Hello src/Kx.Other
-echo '{"hello":"Kx.Hello","other":"Kx.Other","missing":"Kx.Missing"}' > .github/ci/products.json
-touch src/Kx.Hello/Kx.Hello.csproj src/Kx.Other/Kx.Other.csproj
+
+project() {
+    mkdir -p "src/$1"
+    cat > "src/$1/$1.csproj" <<EOF
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <IsPackable>${2:-true}</IsPackable>
+  </PropertyGroup>
+</Project>
+EOF
+}
+mkdir -p .github/ci
+cp "$root/global.json" .
+project Kx.Hello
+project Kx.Other
+echo '{"hello":"Kx.Hello","other":"Kx.Legacy","newer":"Kx.Newer"}' > .github/ci/products.json
 git add .
-git commit -qm "Add product"
+git commit -qm "Legacy registration"
+legacy_sha=$(git rev-parse HEAD)
+for product in hello other newer; do
+    git tag -a "$product/v0.0.1" -m "Legacy tag"
+done
+git rm -q .github/ci/products.json
+mkdir -p .github/ci
+cp "$root/.github/ci/projects.mjs" .github/ci/
+project Kx.Newer
+project Kx.Disabled false
+git add .
+git commit -qm "Discover projects from MSBuild"
 git push -q origin main
 source_sha=$(git rev-parse HEAD)
 export GITHUB_REF=refs/heads/main GITHUB_SHA="$source_sha"
@@ -47,8 +73,12 @@ for invalid in '01.2.3' '1.2' '1.2.3-rc.1' '1.2.3+build' $'1.2.3\n'; do
     manual hello "$invalid"
     reject prepare "version $invalid"
 done
-manual unknown 1.2.3
-reject prepare "unregistered product"
+for invalid in '../hello' 'Hello' 'hello/v2' $'hello\n'; do
+    manual "$invalid" 1.2.3
+    reject prepare "malformed product $invalid"
+done
+manual disabled 1.2.3
+reject prepare "non-packable project"
 manual missing 1.2.3
 reject prepare "missing project"
 manual hello 1.2.3 true
@@ -59,6 +89,15 @@ reject prepare "invalid resume flag"
 manual hello 1.2.3
 reject recheck "rechecking an absent tag"
 [[ -z $(git ls-remote --tags origin) ]]
+
+git push -q origin --tags
+manual hello 0.0.1 true
+GITHUB_OUTPUT="$temp/legacy" bash "$script" verify
+grep -Fxq "commit=$legacy_sha" "$temp/legacy"
+manual other 0.0.1 true
+reject verify "changed legacy registration"
+manual newer 0.0.1 true
+reject recheck "missing project at the legacy commit"
 
 manual hello 0.1.0
 tag=hello/v0.1.0

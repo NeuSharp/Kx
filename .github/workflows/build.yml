@@ -1,8 +1,8 @@
-name: Verify NuGet package
-run-name: ${{ inputs.parent_run_id && format('macOS · {0} {1} · run {2}', inputs.package, inputs.version, inputs.parent_run_id) || github.workflow }}
+name: Verify macOS installation
+run-name: ${{ format('macOS · {0} {1} · run {2}', inputs.package, inputs.version, inputs.parent_run_id) }}
 
 on:
-  # A separate run lets the controller cancel just the unassigned macOS worker.
+  # Only the isolated worker can be cancelled on a confirmed queue timeout.
   workflow_dispatch:
     inputs:
       parent_run_id:
@@ -21,164 +21,45 @@ on:
         description: Exact package version
         type: string
         required: true
-      commit:
-        description: Source commit for the consumer
-        type: string
-        required: true
-  workflow_call:
-    inputs:
-      package:
-        required: true
-        type: string
-      version:
-        required: true
-        type: string
-      commit:
-        required: true
-        type: string
-    outputs:
-      artifact:
-        description: ID of the immutable package pair
-        value: ${{ jobs.pack.outputs.artifact }}
-      macos_status:
-        description: Verified installation or confirmed queue timeout
-        value: ${{ jobs.monitor.outputs.status }}
 
 permissions:
   contents: read
-
-env:
-  PACKAGE: ${{ inputs.package }}
-  VERSION: ${{ inputs.version }}
-  SOURCE: ${{ inputs.commit }}
+  actions: read
 
 jobs:
-  pack:
-    if: ${{ !inputs.parent_run_id }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    outputs:
-      artifact: ${{ steps.upload.outputs.artifact-id }}
-    steps:
-      - &checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.commit }}
-          persist-credentials: false
-      - &setup
-        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          global-json-file: global.json
-          skip-lts-prepass: true
-      - name: Restore, build and test the selected library
-        run: |
-          test "$(git rev-parse HEAD)" = "$SOURCE"
-          tests="tests/$PACKAGE.Tests/$PACKAGE.Tests.csproj"
-          dotnet restore "$tests" --locked-mode
-          dotnet build "$tests" -c Release --no-restore -p:Version="$VERSION"
-          dotnet test --project "$tests" -c Release --no-build --minimum-expected-tests 1 \
-            --report-trx --coverage --coverage-output-format cobertura --results-directory artifacts/results
-      - name: Pack once and check the package, symbols and source revision
-        run: |
-          dotnet pack "src/$PACKAGE/$PACKAGE.csproj" -c Release --no-build \
-            -p:Version="$VERSION" --output artifacts/packages
-          dotnet run --file .github/ci/verify-package.cs -- artifacts/packages "$PACKAGE" "$VERSION" "$SOURCE"
-      - id: upload
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: nuget-${{ inputs.package }}-${{ inputs.version }}
-          path: artifacts/packages/
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 14
-      - name: Keep test and coverage reports
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: reports-${{ inputs.package }}
-          path: artifacts/results/
-          overwrite: true
-          retention-days: 7
-
-  consume:
-    needs: pack
-    name: Install on ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # Read-only PRs cannot dispatch or cancel runs. Keep the native check there.
-        os: ${{ fromJSON((github.event.pull_request.head.repo.fork || github.actor == 'dependabot[bot]') && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    steps:
-      - *checkout
-      - *setup
-      - name: Require a single artifact ID
-        shell: bash
-        env:
-          ARTIFACT_ID: ${{ needs.pack.outputs.artifact }}
-        run: '[[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]'
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.pack.outputs.artifact }}
-          merge-multiple: true
-          path: artifacts/packages
-      - &install
-        name: Run an independent consumer with an empty package cache
-        shell: bash
-        run: bash .github/ci/consume.sh "$PACKAGE" "$VERSION" artifacts/packages
-
-  monitor:
-    name: Check macOS availability
-    needs: pack
-    if: ${{ !inputs.parent_run_id && !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    permissions:
-      contents: read
-      actions: write
-    outputs:
-      status: ${{ steps.watch.outputs.status }}
-    env:
-      WORKFLOW_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-    steps:
-      # Always run the controller from the workflow revision, even for an older tag.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: .github/ci
-      - id: watch
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACT_ID: ${{ needs.pack.outputs.artifact }}
-          WORKFLOW_REF: ${{ github.head_ref || github.ref_name }}
-        run: node .github/ci/macos.mjs
-      - name: Clean up the unassigned worker when a newer commit supersedes this run
-        if: cancelled() && steps.watch.outputs.worker != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          WORKER: ${{ steps.watch.outputs.worker }}
-        run: node .github/ci/macos.mjs cleanup
-
   macos:
     name: macOS consumer
-    if: ${{ inputs.parent_run_id != '' }}
     runs-on: macos-latest
     timeout-minutes: 15
-    permissions:
-      contents: read
-      actions: read
+    env:
+      PACKAGE: ${{ inputs.package }}
+      VERSION: ${{ inputs.version }}
     steps:
-      - name: Validate installation inputs
+      - name: Require a matching parent and immutable package from this revision
+        shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           PARENT: ${{ inputs.parent_run_id }}
           ARTIFACT: ${{ inputs.artifact_id }}
         run: |
-          [[ "$PARENT" =~ ^[0-9]+$ && "$ARTIFACT" =~ ^[0-9]+$ ]]
-          [[ "$SOURCE" =~ ^[0-9a-f]{40}$ && "$PACKAGE" =~ ^Kx(\.[a-zA-Z0-9]+)+$ ]]
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-ci\.[0-9]+\.[0-9]+)?$ ]]
-      - *checkout
-      - *setup
+          [[ "$PARENT" =~ ^[0-9]+$ && "$ARTIFACT" =~ ^[0-9]+$ ]] || exit 1
+          [[ "$PACKAGE" =~ ^Kx(\.[a-zA-Z0-9]+)+$ ]] || exit 1
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-ci\.[0-9]+\.[0-9]+)?$ ]] || exit 1
+          api="repos/$GITHUB_REPOSITORY/actions"
+          gh api "$api/runs/$PARENT" | jq -e '
+            .head_sha == env.GITHUB_SHA and .head_branch == env.GITHUB_REF_NAME and
+            .head_repository.full_name == env.GITHUB_REPOSITORY and
+            (.path == ".github/workflows/ci.yml" or .path == ".github/workflows/release.yml")'
+          gh api "$api/artifacts/$ARTIFACT" | jq -e '
+            (.workflow_run.id | tostring) == env.PARENT and .expired == false and
+            .name == ("nuget-" + env.PACKAGE + "-" + env.VERSION)'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+          skip-lts-prepass: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ inputs.artifact_id }}
@@ -186,4 +67,6 @@ jobs:
           github-token: ${{ github.token }}
           merge-multiple: true
           path: artifacts/packages
-      - *install
+      - name: Run the consumer packaged with the candidate
+        shell: bash
+        run: bash .github/ci/consume.sh "$PACKAGE" "$VERSION" artifacts/packages artifacts/packages/consumer.cs

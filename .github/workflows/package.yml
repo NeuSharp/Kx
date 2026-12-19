@@ -1,0 +1,152 @@
+name: Verify NuGet package
+
+on:
+  workflow_call:
+    inputs:
+      packable:
+        type: boolean
+        default: true
+      dependencies:
+        type: string
+        default: ''
+      package:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+      commit:
+        required: true
+        type: string
+    outputs:
+      artifact:
+        description: ID of the immutable package pair
+        value: ${{ jobs.pack.outputs.artifact }}
+      macos_status:
+        description: Verified installation or confirmed queue timeout
+        value: ${{ jobs.monitor.outputs.status }}
+
+permissions:
+  contents: read
+
+env:
+  PACKAGE: ${{ inputs.package }}
+  VERSION: ${{ inputs.version }}
+  SOURCE: ${{ inputs.commit }}
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Resolve an earlier release from the triggering main history
+        if: inputs.commit != github.sha
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/main && "$SOURCE" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          ancestor=$(git merge-base "$GITHUB_SHA" "$SOURCE")
+          test "$ancestor" = "$SOURCE"
+          # Historical tags can predate the current validation scripts.
+          cp -R .github/ci "$RUNNER_TEMP/release-tools"
+          git switch --detach "$ancestor"
+      - &setup
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+          skip-lts-prepass: true
+      - name: Check the selected project and its package
+        env:
+          PACKABLE: ${{ inputs.packable }}
+          DEPENDENCIES: ${{ inputs.dependencies }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          tools=.github/ci
+          if [[ "$SOURCE" != "$GITHUB_SHA" ]]; then tools="$RUNNER_TEMP/release-tools"; fi
+          bash "$tools/check-project.sh" "$PACKAGE" "$VERSION" "$PACKABLE" "$DEPENDENCIES"
+          if [[ "$PACKABLE" == true ]]; then cp "tests/consumers/$PACKAGE.cs" artifacts/packages/consumer.cs; fi
+      - id: upload
+        if: inputs.packable
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nuget-${{ inputs.package }}-${{ inputs.version }}
+          path: artifacts/packages/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+      - name: Keep test and coverage reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reports-${{ inputs.package }}
+          path: artifacts/results/
+          overwrite: true
+          retention-days: 7
+
+  consume:
+    needs: pack
+    if: inputs.packable
+    name: Install on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Read-only PRs cannot dispatch or cancel runs. Keep the native check there.
+        os: ${{ fromJSON((github.event.pull_request.head.repo.fork || github.actor == 'dependabot[bot]') && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - *setup
+      - name: Require a single artifact ID
+        shell: bash
+        env:
+          ARTIFACT_ID: ${{ needs.pack.outputs.artifact }}
+        run: '[[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.pack.outputs.artifact }}
+          merge-multiple: true
+          path: artifacts/packages
+      - name: Run an independent consumer with an empty package cache
+        shell: bash
+        run: bash .github/ci/consume.sh "$PACKAGE" "$VERSION" artifacts/packages artifacts/packages/consumer.cs
+
+  monitor:
+    name: Check macOS availability
+    needs: pack
+    if: ${{ inputs.packable && !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      status: ${{ steps.watch.outputs.status }}
+    env:
+      WORKFLOW_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      # Always run the controller from the workflow revision, even for an older tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/ci
+      - id: watch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.pack.outputs.artifact }}
+          WORKFLOW_REF: ${{ github.head_ref || github.ref_name }}
+        run: node .github/ci/macos.mjs
+      - name: Clean up the unassigned worker when a newer commit supersedes this run
+        if: cancelled() && steps.watch.outputs.worker != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKER: ${{ steps.watch.outputs.worker }}
+        run: node .github/ci/macos.mjs cleanup

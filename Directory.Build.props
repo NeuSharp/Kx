@@ -13,10 +13,18 @@
 
   <PropertyGroup>
     <IsPackable>false</IsPackable>
-    <VersionSuffix Condition="'$(Version)' == ''">dev</VersionSuffix>
     <Authors>NeuSharp</Authors>
     <Company>NeuSharp</Company>
     <Copyright>Copyright (c) 2026 NeuSharp</Copyright>
+    <_KxSourceRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)src'))</_KxSourceRoot>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="$(MSBuildProjectDirectory.StartsWith('$(_KxSourceRoot)'))">
+    <IsPackable>true</IsPackable>
+    <PackageId>$(MSBuildProjectName)</PackageId>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <WarningsAsErrors>$(WarningsAsErrors);CS1591</WarningsAsErrors>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
     <RepositoryType>git</RepositoryType>
     <RepositoryUrl>https://github.com/NeuSharp/Kx</RepositoryUrl>
     <PackageProjectUrl>$(RepositoryUrl)</PackageProjectUrl>
@@ -26,5 +34,23 @@
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <EnablePackageValidation>true</EnablePackageValidation>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="$(MSBuildProjectName.EndsWith('.Tests'))">
+    <IsTestProject>true</IsTestProject>
+    <IsPackable>false</IsPackable>
+    <EnableMSTestRunner>true</EnableMSTestRunner>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(IsTestProject)' == 'true'">
+    <PackageReference Include="MSTest" />
+  </ItemGroup>
+
+  <!-- A global Version would also change the versions of referenced projects. -->
+  <Import Project="$(KxDependencyVersions)" Condition="'$(KxDependencyVersions)' != ''" />
+  <PropertyGroup>
+    <Version Condition="'$(IsPackable)' == 'true' and '$(KxReleasePackage)' == '$(MSBuildProjectName)' and '$(KxReleaseVersion)' != ''">$(KxReleaseVersion)</Version>
+    <VersionSuffix Condition="'$(Version)' == ''">dev</VersionSuffix>
   </PropertyGroup>
 </Project>

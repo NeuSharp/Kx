@@ -41,6 +41,11 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - &setup
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+          skip-lts-prepass: true
       - id: resolve
         env:
           PLATFORM: ${{ inputs.platform }}
@@ -52,11 +57,6 @@ jobs:
           esac
           echo "runner=$runner" >> "$GITHUB_OUTPUT"
           bash .github/ci/tag.sh recheck
-      - &setup
-        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          global-json-file: global.json
-          skip-lts-prepass: true
       - name: Verify the signed NuGet package against the annotated tag
         shell: bash
         env:
@@ -128,6 +128,7 @@ jobs:
       RELEASE_SOURCE_SHA: ${{ needs.tag.outputs.commit }}
     steps:
       - *main
+      - *setup
       - run: bash .github/ci/tag.sh recheck
       - name: Record successful verification in the existing release
         env:
