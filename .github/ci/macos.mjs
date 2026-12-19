@@ -117,7 +117,7 @@ async function main() {
             ref: env.WORKFLOW_REF,
             inputs: {
                 parent_run_id: env.GITHUB_RUN_ID, artifact_id: env.ARTIFACT_ID,
-                package: env.PACKAGE, version: env.VERSION, commit: env.SOURCE,
+                package: env.PACKAGE, version: env.VERSION,
             },
         });
         id = (await response.json()).workflow_run_id;
